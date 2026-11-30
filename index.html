@@ -153,6 +153,16 @@
   .fluxo-kpis .fk.pos{border-left-color:var(--vermelho);} .fluxo-kpis .fk.neg{border-left-color:var(--verde);}
   .fluxo-card canvas{max-height:300px;}
   .fluxo-nota{margin-top:8px;font-style:italic;}
+  .mov-bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px;}
+  .mov-bar input[type=date]{padding:7px 10px;border:1px solid var(--borda);border-radius:8px;font-size:13px;font-family:inherit;}
+  .mov-bar .btn-refresh{padding:6px 11px;}
+  .mov-titulo{font-weight:700;color:var(--azul-escuro);margin-left:6px;font-size:14px;}
+  .mov-kpis .fk{cursor:pointer;background:#fff;border:1px solid var(--borda);}
+  .mov-kpis .fk.sel{outline:2px solid var(--azul-claro);}
+  .mov-kpis .fk.hom{border-left-color:var(--azul-claro);} .mov-kpis .fk.volta{border-left-color:var(--laranja,#E07A2E);}
+  .mov-kpis .fk.canc{border-left-color:var(--cinza);} .mov-kpis .fk.mov{border-left-color:var(--amarelo);}
+  .mov-kpis .fk.prazo{border-left-color:var(--roxo);}
+  .mov-de{color:var(--texto-suave);font-size:11.5px;margin-top:3px;}
   .quick-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:12px 18px 0;}
   .quick-bar .qlabel{font-size:11px;text-transform:uppercase;letter-spacing:.6px;color:var(--texto-suave);font-weight:700;margin-right:2px;}
   .qchip{display:inline-flex;align-items:center;gap:7px;padding:6px 13px;border-radius:20px;border:1.5px solid var(--borda);
@@ -209,6 +219,7 @@
   <button class="tab-btn" data-tab="pessoas">Solicitantes</button>
   <button class="tab-btn" data-tab="pendencias">Pendências</button>
   <button class="tab-btn" data-tab="prazos">Prazos &amp; SLA</button>
+  <button class="tab-btn" data-tab="movimentos">Movimentações</button>
   <button class="tab-btn" data-tab="alteracoes">Alterações</button>
   <button class="tab-btn" data-tab="base">Base de Dados</button>
 </nav>
@@ -440,6 +451,33 @@
   </div>
 
   <!-- ===== BASE ===== -->
+  <div class="tab-panel" id="tab-movimentos">
+    <div class="mov-bar">
+      <button class="btn-refresh" id="movPrev" title="Dia anterior">◀</button>
+      <input type="date" id="movDia">
+      <button class="btn-refresh" id="movNext" title="Próximo dia">▶</button>
+      <span class="chip" id="movOntem">Último dia útil</span>
+      <span class="chip" id="movHoje">Hoje</span>
+      <span class="mov-titulo" id="movTitulo"></span>
+    </div>
+    <div class="fluxo-kpis mov-kpis" id="movKpis"></div>
+    <div class="card">
+      <h3>Últimos 15 dias úteis</h3>
+      <p class="hint">Clique num dia para ver o detalhe dele</p>
+      <canvas id="chMovDias"></canvas>
+    </div>
+    <div class="card" style="margin-top:15px">
+      <h3 id="movTblTitulo">O que aconteceu no dia</h3>
+      <div class="alt-bar">
+        <span class="count-tag" id="movCount"></span>
+      </div>
+      <div class="table-wrap"><table id="tblMov"><thead><tr>
+        <th>Hora</th><th>Protocolo</th><th>Sistema</th><th>Resumo</th><th>O que aconteceu</th><th>Situação atual</th>
+      </tr></thead><tbody></tbody></table></div>
+    </div>
+    <div class="nota" id="movNota" style="margin-top:12px"></div>
+  </div>
+
   <div class="tab-panel" id="tab-alteracoes">
     <div class="nota" id="altNota">Carregando histórico...</div>
     <div class="alt-kpis" id="altKpis"></div>
@@ -1784,12 +1822,150 @@ function bindFluxoChips(id,setter){
 bindFluxoChips('fluxoGran',v=>{FLUXO_GRAN=v;});
 bindFluxoChips('fluxoPer',v=>{FLUXO_PER=+v;});
 
+// ============ movimentações do dia ============
+const MOV_TIPOS=[
+  {k:'aberto',  l:'Abertos',             cls:'ab',    badge:'b-azul'},
+  {k:'mov',     l:'Movimentados',        cls:'mov',   badge:'b-amarelo', todos:true},
+  {k:'conc',    l:'Concluídos',          cls:'re',    badge:'b-verde'},
+  {k:'hom',     l:'Foram p/ homologação',cls:'hom',   badge:'b-azul'},
+  {k:'volta',   l:'Voltaram p/ a Benner',cls:'volta', badge:'b-vermelho'},
+  {k:'canc',    l:'Cancelados',          cls:'canc',  badge:'b-cinza'},
+  {k:'sit',     l:'Mudaram de situação', cls:'mov',   badge:'b-roxo', oculto:true},
+  {k:'upd',     l:'Atualizados',         cls:'mov',   badge:'b-cinza', oculto:true},
+  {k:'prazo',   l:'Prazo alterado',      cls:'prazo', badge:'b-roxo'}
+];
+const MOV_LABEL={aberto:'Aberto',conc:'Concluído',hom:'Foi para homologação',volta:'Voltou para a Benner',
+  canc:'Cancelado',sit:'Mudou de situação',upd:'Atualizado'};
+const MOV_CAMPO={prazo:"prazo",classificacao:"classificação",prioridade:"prioridade",modulo:"módulo",sistema:"sistema"};
+let MOV_DIA=null, MOV_TIPO='mov', MOV_DATA=[];
+
+function tipoMov(m,d){
+  const gDe=m.de==null?null:grupoSituacao(m.de,m.fde||'');
+  const gPara=grupoSituacao(m.para||'',m.fpara||'');
+  if(m.de==null){ // primeira vez que o chamado apareceu na planilha
+    if(d&&d.dataInclusao===m.em.slice(0,10)&&gPara==='Em andamento') return null; // é só a abertura
+  }
+  if(gPara==='Concluído'&&gDe!=='Concluído') return 'conc';
+  if(gPara==='Homologando'&&gDe!=='Homologando') return 'hom';
+  if(gPara==='Cancelado'&&gDe!=='Cancelado') return 'canc';
+  if(gPara==='Em andamento'&&(gDe==='Homologando'||gDe==='Concluído')) return 'volta';
+  if(m.de!=null&&labelKey(m.de)!==labelKey(m.para||'')) return 'sit';
+  return 'upd';
+}
+function diaUtilAnterior(d){ const x=new Date(d); do{x.setDate(x.getDate()-1);}while(x.getDay()===0||x.getDay()===6); return x; }
+
+// junta tudo que aconteceu, dia a dia: {dia:{aberto:[...],conc:[...],...}}
+function montarMovimentos(data){
+  const porProto={}; data.forEach(d=>porProto[''+d.protocolo]=d);
+  const itens=[];
+  data.forEach(d=>{ if(d.dataInclusao) itens.push({dia:d.dataInclusao,hora:'',tipo:'aberto',d,m:null}); });
+  const movs=(HIST&&HIST.movimentos)||[];
+  for(const m of movs){
+    const d=porProto[m.p]; if(!d) continue; // fora dos filtros
+    const t=tipoMov(m,d); if(!t) continue;
+    itens.push({dia:m.em.slice(0,10),hora:m.em.slice(11,16),tipo:t,d,m});
+  }
+  return itens;
+}
+function contarDia(itens,dia){
+  const doDia=itens.filter(i=>i.dia===dia);
+  const c={}; MOV_TIPOS.forEach(t=>c[t.k]=0);
+  const movProtos=new Set();
+  doDia.forEach(i=>{
+    c[i.tipo]++;
+    if(i.tipo!=='aberto') movProtos.add(i.d.protocolo);
+    if(i.m&&i.m.campos&&i.m.campos.includes('prazo')) c.prazo++;
+  });
+  c.mov=movProtos.size;
+  return {doDia,c};
+}
+function renderMovimentos(data){
+  MOV_DATA=montarMovimentos(data);
+  if(!MOV_DIA) MOV_DIA=ymd(diaUtilAnterior(HOJE));
+  const diaDt=new Date(MOV_DIA+'T00:00:00');
+  document.getElementById('movDia').value=MOV_DIA;
+  const hojeK=ymd(HOJE), ontemK=ymd(diaUtilAnterior(HOJE));
+  document.getElementById('movHoje').classList.toggle('active',MOV_DIA===hojeK);
+  document.getElementById('movOntem').classList.toggle('active',MOV_DIA===ontemK);
+  document.getElementById('movTitulo').textContent=diaDt.toLocaleDateString('pt-BR',{weekday:'long',day:'2-digit',month:'long',year:'numeric'});
+
+  const {doDia,c}=contarDia(MOV_DATA,MOV_DIA);
+  document.getElementById('movKpis').innerHTML=MOV_TIPOS.filter(t=>!t.oculto).map(t=>
+    `<div class="fk ${t.cls}${MOV_TIPO===t.k?' sel':''}" data-k="${t.k}"><div class="n">${c[t.k]}</div><div class="l">${t.l}</div></div>`).join('');
+
+  // gráfico: 15 dias úteis terminando no dia escolhido
+  const dias=[]; let x=new Date(diaDt);
+  if(x.getDay()===0||x.getDay()===6) dias.push(ymd(x));
+  while(dias.length<15){ if(x.getDay()>0&&x.getDay()<6) dias.unshift(ymd(x)); x.setDate(x.getDate()-1); }
+  dias.sort();
+  const serie=k=>dias.map(dd=>contarDia(MOV_DATA,dd).c[k]);
+  const outros=dias.map(dd=>{const cc=contarDia(MOV_DATA,dd).c; return cc.volta+cc.canc+cc.sit+cc.upd;});
+  drawChart('movDias','chMovDias',{type:'bar',
+    data:{labels:dias.map(dd=>new Date(dd+'T00:00:00').toLocaleDateString('pt-BR',{weekday:'short',day:'2-digit',month:'2-digit'})),
+      datasets:[
+        {label:'Abertos',data:serie('aberto'),backgroundColor:COLORS.azul,borderRadius:3,maxBarThickness:22},
+        {label:'Concluídos',data:serie('conc'),backgroundColor:COLORS.verde,borderRadius:3,maxBarThickness:22},
+        {label:'Foram p/ homologação',data:serie('hom'),backgroundColor:COLORS.azulClaro,borderRadius:3,maxBarThickness:22},
+        {label:'Outras movimentações',data:outros,backgroundColor:COLORS.amarelo,borderRadius:3,maxBarThickness:22}]},
+    options:{plugins:{legend:{position:'bottom',labels:{boxWidth:12,padding:10}}},
+      interaction:{mode:'index',intersect:false},
+      scales:{y:{beginAtZero:true,ticks:{precision:0}},x:{ticks:{color:ctx=>dias[ctx.index]===MOV_DIA?COLORS.azulEscuro:'#6B7690',font:ctx=>({weight:dias[ctx.index]===MOV_DIA?'bold':'normal'})}}},
+      onClick:(e,els)=>{ if(els.length){ MOV_DIA=dias[els[0].index]; renderMovimentos(MOV_SRC); } }}});
+
+  // tabela
+  let linhas=doDia;
+  if(MOV_TIPO==='prazo') linhas=doDia.filter(i=>i.m&&i.m.campos&&i.m.campos.includes('prazo'));
+  else if(MOV_TIPO!=='mov') linhas=doDia.filter(i=>i.tipo===MOV_TIPO);
+  else linhas=doDia; // "Movimentados" mostra tudo do dia, inclusive abertos
+  linhas=[...linhas].sort((a,b)=>(b.hora||'').localeCompare(a.hora||''));
+  const tipoInfo=Object.fromEntries(MOV_TIPOS.map(t=>[t.k,t]));
+  document.getElementById('movTblTitulo').textContent=(MOV_TIPO==='mov'?'Tudo o que aconteceu':tipoInfo[MOV_TIPO].l)+' em '+diaDt.toLocaleDateString('pt-BR');
+  document.getElementById('movCount').textContent=linhas.length+' registro(s)'+(MOV_TIPO!=='mov'?' · clique em "Movimentados" para ver tudo':'');
+  const tb=document.querySelector('#tblMov tbody');
+  tb.innerHTML=linhas.length?linhas.map(i=>{
+    const d=i.d, m=i.m, t=tipoInfo[i.tipo];
+    let det='';
+    if(m){
+      const partes=[];
+      if(m.de!=null&&labelKey(m.de)!==labelKey(m.para||'')) partes.push(esc(m.de)+' → <b>'+esc(m.para)+'</b>');
+      else if(m.de==null) partes.push('já apareceu como <b>'+esc(m.para)+'</b>');
+      if(m.fde!==undefined&&m.fpara!==undefined) partes.push('fila: '+esc(m.fde||'—')+' → '+esc(m.fpara||'—'));
+      if(m.campos&&m.campos.length) partes.push('mudou '+m.campos.map(c=>MOV_CAMPO[c]||c).join(', '));
+      if(!partes.length) partes.push('teve atualização no SISCON (andamento, comentário etc.)');
+      det=`<div class="mov-de">${partes.join(' · ')}</div>`;
+    }
+    return `<tr><td>${i.hora||'—'}</td><td>${esc(d.protocolo)}</td><td>${esc(d.sistema)}</td>
+      <td style="max-width:320px">${esc(shortLabel(d.resumo,90))}</td>
+      <td><span class="badge ${t.badge}">${MOV_LABEL[i.tipo]}</span>${det}</td>
+      <td>${esc(d.situacao)}</td></tr>`;
+  }).join(''):'<tr><td colspan="6" class="empty-state">Nenhum registro neste dia.</td></tr>';
+
+  const ini=HIST&&HIST.snapshots.length?HIST.snapshots[0].em.slice(0,10):null;
+  document.getElementById('movNota').innerHTML=
+    (HIST&&HIST.movimentos?'':'<b>O histórico ainda não tem movimentações registradas. Por enquanto só aparecem os chamados abertos.</b> ')+
+    'Abertos vêm da Data de inclusão. As demais movimentações são registradas cada vez que a planilha é atualizada pelo <i>atualizar_historico.bat</i>'+
+    (ini?(' (desde '+fmtDate(ini)+')'):'')+', usando a "Última Alteração" do SISCON como data e hora. '+
+    'Se um chamado mudou mais de uma vez entre duas atualizações, só a última mudança aparece. Por isso, vale atualizar a planilha todo dia.';
+}
+let MOV_SRC=[];
+function renderMovimentosFrom(data){ MOV_SRC=data; renderMovimentos(data); }
+(function bindMov(){
+  const shift=n=>{ const x=new Date(MOV_DIA+'T00:00:00'); do{x.setDate(x.getDate()+n);}while(x.getDay()===0||x.getDay()===6); MOV_DIA=ymd(x); renderMovimentos(MOV_SRC); };
+  document.getElementById('movPrev').addEventListener('click',()=>shift(-1));
+  document.getElementById('movNext').addEventListener('click',()=>shift(1));
+  document.getElementById('movDia').addEventListener('change',e=>{ if(e.target.value){ MOV_DIA=e.target.value; renderMovimentos(MOV_SRC);} });
+  document.getElementById('movHoje').addEventListener('click',()=>{ MOV_DIA=ymd(HOJE); renderMovimentos(MOV_SRC); });
+  document.getElementById('movOntem').addEventListener('click',()=>{ MOV_DIA=ymd(diaUtilAnterior(HOJE)); renderMovimentos(MOV_SRC); });
+  document.getElementById('movKpis').addEventListener('click',e=>{ const f=e.target.closest('.fk'); if(!f) return; MOV_TIPO=f.dataset.k; renderMovimentos(MOV_SRC); });
+})();
+
 function renderAll(){
   buildFilterPanel();
   const data=getFilteredData();
   renderKpis(data);
   renderCharts(data);
   renderFluxo(data);
+  renderMovimentosFrom(data);
   renderTables(data);
   renderPendencias(data);
   renderAlteracoes(data);
