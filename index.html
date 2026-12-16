@@ -516,7 +516,7 @@
   <div class="tab-panel" id="tab-base">
     <div class="card">
       <div class="search-row">
-        <input type="text" id="searchBox" placeholder="Buscar por protocolo, resumo, solicitante, módulo...">
+        <input type="text" id="searchBox" placeholder="Buscar por protocolo, resumo, solicitante, módulo... (vários protocolos: 123, 456, 789)" title="Para ver chamados específicos, cole os números separados por vírgula, espaço ou linha">
         <span class="count-tag" id="rowCount"></span>
         <button class="btn-refresh" id="btnCsv">⬇ Exportar CSV (filtrado)</button>
         <button class="btn-refresh" id="btnImgBase">🖼️ Salvar como imagem</button>
@@ -1478,7 +1478,17 @@ function renderTables(data){
 }
 
 let baseSearch='';
+// lista de protocolos: 2 ou mais números separados por espaço, vírgula, ponto e vírgula ou quebra de linha
+function protocolosDaBusca(){
+  const t=baseSearch.trim().split(/[\s,;]+/).filter(Boolean);
+  return (t.length>=2 && t.every(x=>/^\d+$/.test(x))) ? [...new Set(t)] : null;
+}
 function baseFiltered(data){
+  const lista=protocolosDaBusca();
+  if(lista){ // busca por lista: procura em toda a base (ignora os filtros do painel) e mantém a ordem digitada
+    const porProto=new Map(RAW_DATA.map(d=>[String(d.protocolo).trim(),d]));
+    return lista.map(p=>porProto.get(p)).filter(Boolean);
+  }
   const norm=t=>String(t).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
   const q=norm(baseSearch.replace(/\s+/g,' ').trim()); // ignora espaços nas pontas e acentos
   if(!q) return data;
@@ -1486,7 +1496,11 @@ function baseFiltered(data){
 }
 function renderTableBase(data){
   const f=baseFiltered(data);
-  document.getElementById('rowCount').textContent=`${f.length} de ${RAW_DATA.length} solicitações`;
+  const lista=protocolosDaBusca();
+  if(lista){
+    const faltam=lista.filter(p=>!f.some(d=>String(d.protocolo).trim()===p));
+    document.getElementById('rowCount').textContent=`${f.length} de ${lista.length} protocolos da lista`+(faltam.length?` · não encontrados: ${faltam.join(', ')}`:'');
+  } else document.getElementById('rowCount').textContent=`${f.length} de ${RAW_DATA.length} solicitações`;
   fillTable('tblBase',
     `<tr><th>Protocolo</th><th>Sistema</th><th>Módulo</th><th>Resumo</th><th>Classificação</th>
      <th>Solicitante</th><th>Prio.</th><th>Abertura</th><th>Prazo</th><th>Situação</th>
