@@ -714,6 +714,19 @@ function interpretRows(matrix){
     if(p===null||p===undefined||(''+p).trim()==='') continue;
     brutos.push(r);
   }
+  // chamados que sumiram do SISCON: continuam no painel com a última linha guardada no historico.json
+  const foraSiscon=new Set();
+  if(HIST){
+    const naPlanilha=new Set(brutos.map(r=>(''+r[COL.protocolo]).trim()));
+    // também pega quem sumiu nesta planilha mesmo antes de rodar o .bat, desde que a planilha
+    // não pareça incompleta (menos de 80% dos chamados que estavam no SISCON)
+    const presentes=Object.values(HIST.chamados).filter(c=>!c.ausenteDesde).length;
+    const planilhaCompleta=brutos.length>=presentes*0.8;
+    Object.entries(HIST.chamados).forEach(([p,c])=>{
+      if(!Array.isArray(c.linha)||naPlanilha.has(p)) return;
+      if(c.ausenteDesde||planilhaCompleta){ brutos.push(c.linha); foraSiscon.add(p); }
+    });
+  }
   const mapModulo=buildCanonicalMap(brutos.map(r=>normalizeLabel(r[COL.modulo])));
   const mapSistema=buildCanonicalMap(brutos.map(r=>normalizeLabel(r[COL.sistema])));
   const mapNome=buildNameMap([...brutos.map(r=>normalizeName(r[COL.solicitante])),
@@ -749,9 +762,13 @@ function interpretRows(matrix){
     const vencendoEmBreve = (sla==='Dentro do prazo' && diasParaVencer!==null &&
       diasParaVencer>=0 && diasParaVencer<=DIAS_VENCENDO_EM_BREVE);
 
-    const pendente = !SITUACOES_NAO_PENDENTES.includes(labelKey(situacao)) &&
+    let pendente = !SITUACOES_NAO_PENDENTES.includes(labelKey(situacao)) &&
                      !FILAS_NAO_PENDENTES.includes(labelKey(filaRaw));
     // vencida / vencendo em breve só valem para chamados em aberto (Homologando fica com o cliente)
+    const fora=foraSiscon.has((''+r[COL.protocolo]).trim());
+    const hSum=HIST&&HIST.chamados[(''+r[COL.protocolo]).trim()];
+    const ausencias=(hSum&&hSum.ausencias)||[];
+    if(fora) pendente=false; // não existe mais no SISCON: sai da fila de pendências e dos alertas
     const alerta = !pendente ? null : (sla==='Atrasado' ? 'Vencida' : (vencendoEmBreve ? 'Vencendo em breve' : null));
 
     out.push({
@@ -774,7 +791,10 @@ function interpretRows(matrix){
       diasParaVencer,
       vencimento: (pendente && vencendoEmBreve) ? 'Vencendo em breve' : null,
       alerta,
-      pendencia: pendente ? 'Não resolvida' : null
+      pendencia: pendente ? 'Não resolvida' : null,
+      sumiuSiscon: fora ? 'Não está mais no SISCON' : (ausencias.length ? 'Sumiu e voltou ao SISCON' : null),
+      ausenteDesde: fora ? (hSum.ausenteDesde||'') : null, // '' = sumiu nesta planilha, ainda não registrado pelo .bat
+      ausencias
     });
   }
   return out;
@@ -827,10 +847,10 @@ function carregarHistorico(){
 }
 
 // ============ filtros ============
-const FIELDS=['alerta','pendencia','temAlteracao','vencidaTotal','vencidaSiscon','vencidaOrig','prazoMudou','classMudou','prioMudou','sistema','modulo','classificacao','grupo','situacao','solicitante','prioridade','sla'];
-const QUICK_FIELDS=['alerta','pendencia','temAlteracao','vencidaTotal','vencidaSiscon','vencidaOrig','prazoMudou','classMudou','prioMudou']; // aparecem na barra de atalhos, não no painel recolhido
+const FIELDS=['alerta','pendencia','sumiuSiscon','temAlteracao','vencidaTotal','vencidaSiscon','vencidaOrig','prazoMudou','classMudou','prioMudou','sistema','modulo','classificacao','grupo','situacao','solicitante','prioridade','sla'];
+const QUICK_FIELDS=['alerta','pendencia','sumiuSiscon','temAlteracao','vencidaTotal','vencidaSiscon','vencidaOrig','prazoMudou','classMudou','prioMudou']; // aparecem na barra de atalhos, não no painel recolhido
 const FIELD_LABELS={sistema:'Sistema',modulo:'Módulo',classificacao:'Classificação',grupo:'Andamento',
-  situacao:'Situação',solicitante:'Solicitante',prioridade:'Prioridade',sla:'Prazo',alerta:'Alerta',pendencia:'Pendência',temAlteracao:'Alterações',vencidaOrig:'Vencidas que o SISCON adiou',vencidaSiscon:'Vencidas no SISCON',vencidaTotal:'Vencidas (somadas)',classMudou:'Classificação',prioMudou:'Prioridade (alterada)',prazoMudou:'Prazo alterado'};
+  situacao:'Situação',solicitante:'Solicitante',prioridade:'Prioridade',sla:'Prazo',alerta:'Alerta',pendencia:'Pendência',temAlteracao:'Alterações',vencidaOrig:'Vencidas que o SISCON adiou',vencidaSiscon:'Vencidas no SISCON',vencidaTotal:'Vencidas (somadas)',classMudou:'Classificação',prioMudou:'Prioridade (alterada)',prazoMudou:'Prazo alterado',sumiuSiscon:'Presença no SISCON'};
 let filters={}; FIELDS.forEach(f=>filters[f]=new Set());
 let dateFrom=null, dateTo=null; // filtro de período (data de inclusão), formato YYYY-MM-DD
 let prazoFrom=null, prazoTo=null; // filtro de período do prazo (prazo inicial)
@@ -908,7 +928,11 @@ function buildFilterPanel(){
       {field:'prazoMudou',value:'Prazo removido',label:'🗑️ Prazo removido',cls:'q-bad',tip:'O chamado tinha prazo e o SISCON hoje não mostra nenhum'},
       {field:'classMudou',value:'Classificação alterada',label:'🏷️ Classificação alterada',cls:'q-info',
        tip:'Chamados que mudaram de classificação (ex.: CORRECAO → HELPDESK), com ou sem mudança de prazo'},
-      {field:'prioMudou',value:'Prioridade alterada',label:'⚡ Prioridade alterada',cls:'q-info'}
+      {field:'prioMudou',value:'Prioridade alterada',label:'⚡ Prioridade alterada',cls:'q-info'},
+      {field:'sumiuSiscon',value:'Não está mais no SISCON',label:'👻 Não está mais no SISCON',cls:'q-bad',sep:'Presença no SISCON',
+       tip:'Chamados que estavam no SISCON e não vieram na planilha mais recente. Aparecem com os últimos dados conhecidos e não contam como pendência'},
+      {field:'sumiuSiscon',value:'Sumiu e voltou ao SISCON',label:'↩️ Sumiu e voltou',cls:'q-warn',
+       tip:'Chamados que já ficaram fora da planilha do SISCON em algum momento e depois voltaram'}
     ]:[])
   ].forEach(q=>{
     const n=RAW_DATA.filter(d=>d[q.field]===q.value).length;
@@ -1494,6 +1518,17 @@ function baseFiltered(data){
   if(!q) return data;
   return data.filter(d=>Object.values(d).some(v=>norm(v).includes(q)));
 }
+// selo do chamado que sumiu do SISCON (ou que já sumiu e voltou)
+function sumiuBadge(d){
+  const dia=s=>s?fmtDH(s).slice(0,10):'?';
+  if(d.ausenteDesde==='') return `<div><span class="badge b-vermelho" title="Não veio na planilha carregada agora. Mostrando os últimos dados conhecidos">👻 não veio nesta planilha</span></div>`;
+  if(d.ausenteDesde) return `<div><span class="badge b-vermelho" title="Não veio na planilha do SISCON desde ${dia(d.ausenteDesde)}. Mostrando os últimos dados conhecidos">👻 fora do SISCON desde ${dia(d.ausenteDesde)}</span></div>`;
+  if(d.ausencias&&d.ausencias.length){
+    const t=d.ausencias.map(a=>`fora de ${dia(a.saiu)} a ${dia(a.voltou)}`).join('; ');
+    return `<div><span class="badge b-roxo" title="${esc(t)}">↩️ já sumiu do SISCON</span></div>`;
+  }
+  return '';
+}
 function renderTableBase(data){
   const f=baseFiltered(data);
   const lista=protocolosDaBusca();
@@ -1506,7 +1541,7 @@ function renderTableBase(data){
      <th>Solicitante</th><th>Prio.</th><th>Abertura</th><th>Prazo</th><th>Situação</th>
      <th>Andamento</th><th>Prazo</th><th>Prazo no SISCON</th><th>O que mudou</th><th>Dias</th></tr>`,
     f.map(d=>`<tr>
-      <td>${esc(d.protocolo)}</td><td><b>${esc(d.sistema)}</b></td><td>${esc(d.modulo)}</td>
+      <td>${esc(d.protocolo)}${sumiuBadge(d)}</td><td><b>${esc(d.sistema)}</b></td><td>${esc(d.modulo)}</td>
       <td style="max-width:280px">${esc(d.resumo)}</td><td>${esc(d.classificacao)}${d.classMudou?`<div class="mud dt">era: ${esc(d.classOriginal)}</div>`:''}</td>
       <td>${esc(d.solicitante)}</td><td>${esc(d.prioridade)}</td>
       <td>${fmtDate(d.dataInclusao)}</td><td>${fmtDate(d.prazo)}</td>
@@ -1519,7 +1554,7 @@ function exportCsv(){
   if(!f.length){ alert('Nada para exportar com os filtros atuais.'); return; }
   const cols=['protocolo','sistema','modulo','resumo','classificacao','solicitante','incluidoPor',
     'prioridade','dataInclusao','prazo','ultimaAlteracao','situacao','grupo','fila','sla',
-    'diasEmAberto','diasAtraso','diasResolucao','prazoSiscon','prazoMudou','vencidaOrig','vencidaSiscon','mudancasTxt'];
+    'diasEmAberto','diasAtraso','diasResolucao','prazoSiscon','prazoMudou','vencidaOrig','vencidaSiscon','mudancasTxt','sumiuSiscon'];
   const linhas=[cols.join(';')].concat(f.map(d=>cols.map(c=>{
     const v=c==='mudancasTxt'?mudancasTxt(d):(d[c]??''); const s=(''+v).replace(/"/g,'""');
     return /[;"\n]/.test(s)?`"${s}"`:s;

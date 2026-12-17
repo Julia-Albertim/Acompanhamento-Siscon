@@ -5,9 +5,6 @@
 //  guardado em historico.json e registra o que mudou: prazo,
 //  classificacao, prioridade, modulo e sistema. Tambem guarda o
 //  "estado original" (primeira vez que cada chamado foi visto).
-//  Registra tambem as MOVIMENTACOES (aba Movimentacoes do painel):
-//  toda vez que um chamado muda de situacao, de fila ou tem a
-//  "Ultima Alteracao" atualizada, guarda quando foi e de/para.
 //
 //  Uso (na pasta do projeto):
 //    node scripts/atualizar-historico.mjs
@@ -82,6 +79,16 @@ export function agoraLocalISO(d = new Date()) {
 }
 const horaDeParede = (iso) => iso.slice(0, 16).replace('T', ' ');
 
+// celula da planilha -> valor guardado no historico (datas como dd/mm/aaaa hh:mm, que o painel ja sabe ler)
+function celula(v) {
+  if (v == null || v === '') return null;
+  if (v instanceof Date) {
+    const s = fmtData(v);
+    return s ? `${s.slice(8, 10)}/${s.slice(5, 7)}/${s.slice(0, 4)} ${s.slice(11)}` : null;
+  }
+  return typeof v === 'string' ? v.trim() : v;
+}
+
 export function lerPlanilha(buf) {
   const wb = XLSX.read(buf, { type: 'buffer', cellDates: true });
   const ws = wb.Sheets[wb.SheetNames[0]];
@@ -96,14 +103,13 @@ export function lerPlanilha(buf) {
     if (!p) continue;
     out[p] = {
       resumo: txt(r[COL.resumo]) || '',
+      linha: Array.from({ length: 15 }, (_, i) => celula(r[i])), // linha completa, para o painel mostrar o chamado se ele sumir do SISCON
       sistema: txt(r[COL.sistema]),
       modulo: txt(r[COL.modulo]),
       classificacao: txt(r[COL.classificacao]),
       prioridade: txt(r[COL.prioridade]),
       situacao: txt(r[COL.situacao]),
       prazo: fmtData(r[COL.prazoSla]) || fmtData(r[COL.prazoEntrega]), // mesmo criterio do painel
-      fila: txt(r[COL.fila]),
-      ult: fmtData(r[COL.ultimaAlteracao]),
     };
   }
   return out;
@@ -115,57 +121,29 @@ function iguais(campo, a, b) {
 }
 
 export function novoHistorico() {
-  return { versao: 1, campos: CAMPOS, snapshots: [], chamados: {}, eventos: [], movimentos: [] };
+  return { versao: 1, campos: CAMPOS, snapshots: [], chamados: {}, eventos: [] };
 }
 
-const instantaneo = (l) => ({ ...Object.fromEntries(CAMPOS.map((c) => [c, l[c] ?? null])), situacao: l.situacao ?? null, fila: l.fila ?? null, ult: l.ult ?? null });
-
-// Compara o estado anterior de um chamado (ou null, se e novo) com a linha atual.
-// Devolve uma movimentacao ou null. A data usada e a "Ultima Alteracao" do SISCON
-// (quando o chamado de fato mudou); se ela nao vier, usa o momento da comparacao.
-export function movimentacao(antes, l, p, em) {
-  const mudou = antes ? CAMPOS.filter((c) => !iguais(c, antes[c] ?? null, l[c] ?? null)) : [];
-  const sitMudou = antes ? chave(antes.situacao) !== chave(l.situacao) : true;
-  const filaMudou = antes ? (antes.fila !== undefined && chave(antes.fila) !== chave(l.fila)) : false;
-  // historico antigo nao guardava "ult": so conta como alterado se algo visivel mudou
-  const ultMudou = antes ? (antes.ult !== undefined && (antes.ult ?? null) !== (l.ult ?? null)) : true;
-  if (antes && !mudou.length && !sitMudou && !filaMudou && !ultMudou) return null;
-  const m = { em: l.ult || horaDeParede(em), p, de: antes ? antes.situacao ?? null : null, para: l.situacao ?? null };
-  if (filaMudou) { m.fde = antes.fila ?? null; m.fpara = l.fila ?? null; }
-  if (mudou.length) m.campos = mudou;
-  m.visto = em;
-  return m;
-}
-
-export function hashLinhas(linhas) {
-  const protos = Object.keys(linhas).sort();
-  return crypto
-    .createHash('sha1')
-    .update(JSON.stringify(protos.map((p) => [p, ...CAMPOS.map((c) => chave(linhas[p][c])), chave(linhas[p].situacao), chave(linhas[p].fila), linhas[p].ult || ''])))
-    .digest('hex')
-    .slice(0, 12);
-}
+const instantaneo = (l) => ({ ...Object.fromEntries(CAMPOS.map((c) => [c, l[c] ?? null])), situacao: l.situacao ?? null });
 
 // Aplica uma "foto" da planilha ao historico. Devolve um resumo do que mudou.
 export function aplicarSnapshot(hist, linhas, em, rotulo = '') {
   const protos = Object.keys(linhas).sort();
-  const hash = hashLinhas(linhas);
+  const hash = crypto
+    .createHash('sha1')
+    .update(JSON.stringify(protos.map((p) => [p, ...CAMPOS.map((c) => chave(linhas[p][c])), chave(linhas[p].situacao)])))
+    .digest('hex')
+    .slice(0, 12);
 
   const ultimo = hist.snapshots[hist.snapshots.length - 1];
   if (ultimo && ultimo.hash === hash) return { novo: false, total: protos.length };
 
   const agora = horaDeParede(em);
-  if (!hist.movimentos) hist.movimentos = [];
-  const primeiraFoto = hist.snapshots.length === 0;
   const resumo = { novo: true, total: protos.length, chamadosNovos: 0, eventos: 0, porCampo: {} };
 
   for (const p of protos) {
     const l = linhas[p];
     const c = hist.chamados[p];
-    if (!primeiraFoto) {
-      const mv = movimentacao(c ? c.atual : null, l, p, em);
-      if (mv) { hist.movimentos.push(mv); resumo.movimentos = (resumo.movimentos || 0) + 1; }
-    }
     if (!c) {
       hist.chamados[p] = {
         resumo: l.resumo,
@@ -201,13 +179,30 @@ export function aplicarSnapshot(hist, linhas, em, rotulo = '') {
     c.resumo = l.resumo || c.resumo;
     c.sistema = l.sistema || c.sistema;
     c.atual = instantaneo(l);
-    delete c.ausenteDesde;
+    if (c.ausenteDesde) {
+      // tinha sumido do SISCON e voltou: guarda o periodo em que ficou fora
+      (c.ausencias = c.ausencias || []).push({ saiu: c.ausenteDesde, voltou: em });
+      delete c.ausenteDesde;
+    }
   }
   for (const p of Object.keys(hist.chamados)) {
     if (!linhas[p] && !hist.chamados[p].ausenteDesde) hist.chamados[p].ausenteDesde = em;
   }
   hist.snapshots.push({ em, rotulo, total: protos.length, hash });
   return resumo;
+}
+
+// Guarda a ultima linha completa de cada chamado presente na planilha.
+// Se um chamado sumir do SISCON, o painel usa essa linha para continuar mostrando ele.
+// Devolve true se alguma linha mudou.
+export function guardarLinhas(hist, linhas) {
+  let mudou = false;
+  for (const [p, l] of Object.entries(linhas)) {
+    const c = hist.chamados[p];
+    if (!c || !l.linha) continue;
+    if (JSON.stringify(c.linha) !== JSON.stringify(l.linha)) { c.linha = l.linha; mudou = true; }
+  }
+  return mudou;
 }
 
 // uma linha por chamado e por evento, para o Git mostrar diferencas pequenas
@@ -219,7 +214,6 @@ export function serializar(h) {
     ',\n"snapshots":[\n' + h.snapshots.map(j).join(',\n') +
     '\n],\n"chamados":{\n' + Object.entries(h.chamados).map(([k, v]) => j(k) + ':' + j(v)).join(',\n') +
     '\n},\n"eventos":[\n' + h.eventos.map(j).join(',\n') +
-    '\n],\n"movimentos":[\n' + (h.movimentos || []).map(j).join(',\n') +
     '\n]\n}\n'
   );
 }
@@ -250,14 +244,30 @@ function main() {
     console.warn(`[aviso] a planilha tem ${total} chamados e o historico ja conhece ${anterior}. Confira se e o arquivo certo.`);
   }
 
+  // planilha muito menor que a anterior (export filtrado ou incompleto): nao grava,
+  // senao dezenas de chamados seriam marcados como "sumiram do SISCON"
+  const presentes = Object.values(hist.chamados).filter((c) => !c.ausenteDesde).length;
+  if (presentes && total < presentes * 0.8 && !process.argv.includes('--forcar')) {
+    console.error(`[erro] a planilha tem ${total} chamados, mas ${presentes} estavam no SISCON da ultima vez. Parece um export incompleto ou filtrado. Nada foi gravado.`);
+    console.error('       Se estiver certo mesmo, rode: node scripts/atualizar-historico.mjs --forcar');
+    process.exit(1);
+  }
+
   const r = aplicarSnapshot(hist, linhas, agoraLocalISO(), path.basename(xlsx));
-  if (!r.novo) {
+  const linhasMudaram = guardarLinhas(hist, linhas);
+  if (!r.novo && !linhasMudaram) {
     console.log(`[historico] sem mudancas desde o ultimo registro (${total} chamados). Nada a gravar.`);
     return;
   }
   fs.writeFileSync(arqHist, serializar(hist), 'utf8');
+  if (!r.novo) {
+    console.log(`[historico] dados dos chamados atualizados (${total} chamados), sem alteracoes de prazo/classificacao.`);
+    return;
+  }
+  const fora = Object.values(hist.chamados).filter((c) => c.ausenteDesde).length;
+  if (fora) console.log(`[historico] ${fora} chamado(s) que nao aparecem mais no SISCON continuam no painel, sinalizados.`);
   const detalhe = Object.entries(r.porCampo).map(([c, n]) => `${c}: ${n}`).join(', ');
-  console.log(`[historico] gravado. ${total} chamados, ${r.chamadosNovos} novos, ${r.eventos} alteracoes registradas${detalhe ? ' (' + detalhe + ')' : ''}, ${r.movimentos || 0} movimentacoes.`);
+  console.log(`[historico] gravado. ${total} chamados, ${r.chamadosNovos} novos, ${r.eventos} alteracoes registradas${detalhe ? ' (' + detalhe + ')' : ''}.`);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
