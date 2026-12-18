@@ -474,10 +474,10 @@
       <div class="fluxo-kpis" id="perFluxo"></div>
       <div class="per-sec">SLA da Benner — prazo até entregar (ir para Homologando)</div>
       <div class="fluxo-kpis" id="perBenner"></div>
-      <div class="per-sec">Nosso tempo — da entrega (Homologando) até liberarmos</div>
+      <div class="per-sec">Nosso tempo — da entrega (Homologando) até finalizarmos</div>
       <div class="fluxo-kpis" id="perNosso"></div>
       <canvas id="chPeriodo"></canvas>
-      <p class="hint fluxo-nota">Abertos = data de inclusão. Entregues pela Benner = dia em que o chamado foi para Homologando. Liberados por nós = dia em que passou para Liberado para cliente, Resolvido ou Faturado. Datas guardadas pelo .bat a cada atualização (dia da Última Alteração do SISCON nesse momento); chamados antigos sem esse registro usam a Última Alteração. Respeita os filtros ativos. Dias corridos.</p>
+      <p class="hint fluxo-nota">Status: pendentes = em aberto com a Benner · homologando = entregue pela Benner, aguardando a nossa homologação · finalizados = Liberado para cliente, Resolvido ou Faturado. Abertos = data de inclusão. Foram para Homologando = dia em que o chamado foi para Homologando (é a data de entrega usada no prazo da Benner). Finalizados por nós = dia em que passou para Liberado para cliente, Resolvido ou Faturado. Datas guardadas pelo .bat a cada atualização (dia da Última Alteração do SISCON nesse momento); chamados antigos sem esse registro usam a Última Alteração. Respeita os filtros ativos. Dias corridos.</p>
     </div>
     <div class="card" style="margin-top:16px">
       <div class="search-row">
@@ -1384,9 +1384,9 @@ function renderKpis(data){
   const pctSla=comPrazo.length?Math.round(noPrazo/comPrazo.length*100):0;
   // % de prazo só entre as liberadas por nós e só entre as que a Benner entregou (homologando + liberadas)
   const pctDe=arr=>{ const c=arr.filter(d=>d.sla!=='Sem prazo'); return c.length?Math.round(c.filter(d=>SLA_OK.includes(d.sla)).length/c.length*100)+'%':'—'; };
-  const pctLib=pctDe(data.filter(d=>d.grupo==='Concluído'));
-  const pctHom=pctDe(data.filter(d=>d.grupo==='Homologando'));
-  const pctEnt=pctDe(data.filter(d=>d.grupo==='Concluído'||d.grupo==='Homologando'));
+  const G=(...gs)=>pctDe(data.filter(d=>gs.includes(d.grupo))); // Em andamento = pendentes, Concluído = finalizados
+  const pctTodos=G('Em andamento','Homologando','Concluído'), pctPendHom=G('Em andamento','Homologando'),
+        pctHomFin=G('Homologando','Concluído'), pctPend=G('Em andamento'), pctHom=G('Homologando'), pctFin=G('Concluído');
   const resolvidos=data.filter(d=>d.diasResolucao!==null);
   const tmed=resolvidos.length?Math.round(resolvidos.reduce((a,b)=>a+b.diasResolucao,0)/resolvidos.length):0;
 
@@ -1399,11 +1399,13 @@ function renderKpis(data){
     {n:andamento,l:'Em Andamento',c:'warn',f:['grupo','Em andamento']},
     {n:homologando,l:'Homologando',c:'info',f:['grupo','Homologando'],t:'Concluídas segundo a Benner, aguardando a nossa liberação'},
     {n:concluidas,l:'Concluídas',c:'ok',f:['grupo','Concluído'],t:'Liberadas por nós (Resolvido, Liberado para cliente ou Faturado)'},
-    {n:homologando+concluidas,l:'Entregues pela Benner',c:'ok',t:'Homologando + Concluídas'},
-    {n:pctSla+'%',l:'Prazo Cumprido',c:'info',t:'Geral: em aberto + homologando + concluídas'},
-    {n:pctLib,l:'No prazo · liberadas por nós',c:'info',t:'Entre as concluídas (liberadas por nós), quantas a Benner entregou no prazo. Data de entrega = dia em que foi para Homologando'},
-    {n:pctHom,l:'No prazo · homologando',c:'info',t:'Entre as que estão em Homologando (concluídas segundo a Benner), quantas foram entregues no prazo'},
-    {n:pctEnt,l:'No prazo · entregues pela Benner',c:'info',t:'Homologando + concluídas juntas'},
+    {n:homologando+concluidas,l:'Homologando + finalizados',c:'ok',t:'Tudo que a Benner já entregou'},
+    {n:pctTodos,l:'No prazo · pendentes + homologando + finalizados',c:'info',t:'Todos (sem cancelados). Pendente conta como no prazo enquanto não vence'},
+    {n:pctPendHom,l:'No prazo · pendentes + homologando',c:'info',t:'Tudo que ainda não finalizamos'},
+    {n:pctHomFin,l:'No prazo · homologando + finalizados',c:'info',t:'Tudo que a Benner já entregou. Entrega = dia em que foi para Homologando'},
+    {n:pctPend,l:'No prazo · pendentes',c:'info',t:'Em aberto com a Benner que ainda não venceram'},
+    {n:pctHom,l:'No prazo · homologando',c:'info',t:'Entregues pela Benner, aguardando a nossa homologação'},
+    {n:pctFin,l:'No prazo · finalizados',c:'info',t:'Liberados por nós (Resolvido, Liberado para cliente ou Faturado)'},
     {n:tmed+'d',l:'Tempo Médio de Resolução',c:'info'},
     {n:canceladas,l:'Canceladas',c:'neutro',f:['grupo','Cancelado']}
   ];
@@ -1958,28 +1960,35 @@ function renderPeriodo(data){
   const fk=(cls,n,l,t)=>`<div class="fk ${cls}"${t?` title="${esc(t)}"`:''}><div class="n">${n}</div><div class="l">${l}</div></div>`;
   const saldo=abertos.length-entregues.length;
   document.getElementById('perFluxo').innerHTML=
-    fk('ab',abertos.length,'Abertos')+
-    fk('hom',entregues.length,'Entregues pela Benner','Foram para Homologando no período')+
-    fk('re',liberados.length,'Liberados por nós','Passaram para Liberado para cliente, Resolvido ou Faturado no período')+
-    fk(saldo>0?'pos':'neg',(saldo>0?'+':'')+saldo,saldo>0?'Abriu mais do que a Benner entregou':(saldo<0?'A Benner entregou mais do que abriu':'Empate'));
+    fk('ab',abertos.length,'Abertos · todos os status','Data de inclusão no período, em qualquer status hoje')+
+    fk('hom',entregues.length,'Foram para Homologando · homologando + finalizados','Entregues pela Benner no período (hoje em Homologando ou já finalizados)')+
+    fk('re',liberados.length,'Finalizados por nós · finalizados','Passaram para Liberado para cliente, Resolvido ou Faturado no período')+
+    fk(saldo>0?'pos':'neg',(saldo>0?'+':'')+saldo,(saldo>0?'Abriu mais do que a Benner entregou':(saldo<0?'A Benner entregou mais do que abriu':'Empate'))+' · abertos − (homologando + finalizados)');
   // SLA da Benner: entregues no período com prazo
   const ent=entregues.filter(d=>d.prazo), entOk=ent.filter(d=>d.dataEntrega<=d.prazo);
   const tBen=media(entregues.map(d=>dias(d.dataInclusao,d.dataEntrega)).filter(x=>x!==null));
   const atrBen=ent.filter(d=>d.dataEntrega>d.prazo).map(d=>dias(d.prazo,d.dataEntrega));
+  // mesmo SLA da Benner, só para os finalizados por nós no período (data de entrega = dia em que foram para Homologando)
+  const fin=liberados.filter(d=>d.prazo&&d.dataEntrega), finOk=fin.filter(d=>d.dataEntrega<=d.prazo);
+  const tBenFin=media(liberados.map(d=>dias(d.dataInclusao,d.dataEntrega)).filter(x=>x!==null));
+  const pct=(a,b)=>b.length?Math.round(a.length/b.length*100)+'%':'—';
   document.getElementById('perBenner').innerHTML=
-    fk('re',ent.length?Math.round(entOk.length/ent.length*100)+'%':'—','Entregues no prazo',`${entOk.length} de ${ent.length} com prazo`)+
-    fk('bad',ent.length-entOk.length,'Entregues com atraso')+
-    fk('ab',atrBen.length?media(atrBen)+'d':'—','Atraso médio (das atrasadas)')+
-    fk('ab',tBen!==null?tBen+'d':'—','Tempo médio da Benner','Da abertura até ir para Homologando');
+    fk('re',pct(entOk,ent),'Entregues no prazo · homologando + finalizados',`Foram para Homologando no período: ${entOk.length} de ${ent.length} com prazo chegaram no prazo`)+
+    fk('re',pct(finOk,fin),'Entregues no prazo · finalizados',`Finalizados por nós no período: ${finOk.length} de ${fin.length} com prazo a Benner entregou no prazo (dia em que foram para Homologando)`)+
+    fk('bad',ent.length-entOk.length,'Entregues com atraso · homologando + finalizados')+
+    fk('bad',fin.length-finOk.length,'Entregues com atraso · finalizados')+
+    fk('ab',atrBen.length?media(atrBen)+'d':'—','Atraso médio das atrasadas · homologando + finalizados')+
+    fk('ab',tBen!==null?tBen+'d':'—','Tempo médio da Benner · homologando + finalizados','Da abertura até ir para Homologando')+
+    fk('ab',tBenFin!==null?tBenFin+'d':'—','Tempo médio da Benner · finalizados','Dos finalizados no período: da abertura até ir para Homologando');
   // nosso tempo: liberados no período (entrega -> liberação) e o que está aguardando agora
   const tNosso=liberados.map(d=>dias(d.dataEntrega,d.liberadoEm)).filter(x=>x!==null);
   const aguard=data.filter(d=>d.grupo==='Homologando'&&d.dataEntrega).map(d=>({d,idade:dias(d.dataEntrega,ymd(HOJE))}));
   const maisAntigo=aguard.sort((a,b)=>b.idade-a.idade)[0];
   document.getElementById('perNosso').innerHTML=
-    fk('re',tNosso.length?media(tNosso)+'d':'—','Nosso tempo médio para liberar','Dos liberados no período: da ida para Homologando até a liberação')+
-    fk('re',tNosso.length?Math.max(...tNosso)+'d':'—','Maior tempo para liberar (no período)')+
-    fk('hom',aguard.length,'Aguardando nossa homologação hoje')+
-    fk(maisAntigo&&maisAntigo.idade>7?'bad':'hom',maisAntigo?maisAntigo.idade+'d':'—','Mais antigo aguardando',maisAntigo?'Protocolo '+maisAntigo.d.protocolo:'');
+    fk('re',tNosso.length?media(tNosso)+'d':'—','Nosso tempo médio para finalizar · finalizados','Dos finalizados no período: da ida para Homologando até a finalização')+
+    fk('re',tNosso.length?Math.max(...tNosso)+'d':'—','Maior tempo para finalizar · finalizados')+
+    fk('hom',aguard.length,'Aguardando nossa homologação hoje · homologando','Não depende do período escolhido')+
+    fk(maisAntigo&&maisAntigo.idade>7?'bad':'hom',maisAntigo?maisAntigo.idade+'d':'—','Mais antigo aguardando · homologando',maisAntigo?'Protocolo '+maisAntigo.d.protocolo+'. Não depende do período escolhido':'');
   // gráfico: por dia (até 45 dias) ou por semana
   const porSemana=diffDias(ini,fim)>45;
   const buckets=new Map();
@@ -1995,9 +2004,9 @@ function renderPeriodo(data){
   const arr=[...buckets.values()];
   drawChart('periodo','chPeriodo',{type:'bar',
     data:{labels:arr.map(b=>b.label),datasets:[
-      {label:'Abertos',data:arr.map(b=>b.ab),backgroundColor:COLORS.azul,borderRadius:4,maxBarThickness:26},
-      {label:'Entregues pela Benner',data:arr.map(b=>b.en),backgroundColor:'#5BB3D9',borderRadius:4,maxBarThickness:26},
-      {label:'Liberados por nós',data:arr.map(b=>b.li),backgroundColor:COLORS.verde,borderRadius:4,maxBarThickness:26}]},
+      {label:'Abertos · todos os status',data:arr.map(b=>b.ab),backgroundColor:COLORS.azul,borderRadius:4,maxBarThickness:26},
+      {label:'Foram para Homologando · homologando + finalizados',data:arr.map(b=>b.en),backgroundColor:'#5BB3D9',borderRadius:4,maxBarThickness:26},
+      {label:'Finalizados por nós · finalizados',data:arr.map(b=>b.li),backgroundColor:COLORS.verde,borderRadius:4,maxBarThickness:26}]},
     options:{interaction:{mode:'index',intersect:false},plugins:{legend:{position:'bottom',labels:{boxWidth:12,padding:10}}},
       scales:{y:{beginAtZero:true,ticks:{precision:0}},x:{ticks:{maxRotation:0,autoSkip:true,maxTicksLimit:16}}}}});
   // tabela: todo chamado que abriu, foi entregue ou foi liberado no período
@@ -2012,7 +2021,7 @@ function renderPeriodo(data){
     return '—'; };
   document.getElementById('perCount').textContent=`${todos.length} chamados`;
   fillTable('tblPeriodo',
-    `<tr><th>Protocolo</th><th>No período</th><th>Sistema</th><th>Resumo</th><th>Solicitante</th><th>Abertura</th><th>Prazo</th><th>Entregue pela Benner</th><th>Liberado por nós</th><th>Situação</th></tr>`,
+    `<tr><th>Protocolo</th><th>No período</th><th>Sistema</th><th>Resumo</th><th>Solicitante</th><th>Abertura</th><th>Prazo</th><th>Foi para Homologando</th><th>Finalizado por nós</th><th>Situação</th></tr>`,
     todos.map(d=>`<tr><td>${esc(d.protocolo)}${sumiuBadge(d)}</td><td>${evento(d)}</td><td><b>${esc(d.sistema)}</b></td>
       <td style="max-width:280px">${esc(d.resumo)}</td><td>${esc(d.solicitante)}</td><td>${fmtDate(d.dataInclusao)}</td><td>${fmtDate(d.prazo)}</td>
       <td>${benner(d)}</td><td>${nosso(d)}</td><td>${esc(d.situacao)}</td></tr>`).join(''),10);
