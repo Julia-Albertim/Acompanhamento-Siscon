@@ -1973,7 +1973,7 @@ function renderPeriodo(data){
   const tBenFin=media(liberados.map(d=>dias(d.dataInclusao,d.dataEntrega)).filter(x=>x!==null));
   const pct=(a,b)=>b.length?Math.round(a.length/b.length*100)+'%':'—';
   document.getElementById('perBenner').innerHTML=
-    fk('re',pct(entOk,ent),'Entregues no prazo · homologando + finalizados',`Foram para Homologando no período: ${entOk.length} de ${ent.length} com prazo chegaram no prazo`)+
+    fk('re',pct(entOk,ent),'Supostamente finalizadas no prazo · homologando + finalizados',`Foram para Homologando no período: ${entOk.length} de ${ent.length} com prazo chegaram no prazo`)+
     fk('re',pct(finOk,fin),'Entregues no prazo · finalizados',`Finalizados por nós no período: ${finOk.length} de ${fin.length} com prazo a Benner entregou no prazo (dia em que foram para Homologando)`)+
     fk('bad',ent.length-entOk.length,'Entregues com atraso · homologando + finalizados')+
     fk('bad',fin.length-finOk.length,'Entregues com atraso · finalizados')+
