@@ -150,6 +150,12 @@
   .fluxo-kpis .fk .n{font-size:20px;font-weight:700;color:var(--azul-escuro);}
   .fluxo-kpis .fk .l{font-size:11px;color:var(--texto-suave);margin-top:2px;}
   .fluxo-kpis .fk.ab{border-left-color:var(--azul);} .fluxo-kpis .fk.re{border-left-color:var(--verde);}
+  .per-ctrls{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:12px;}
+  .per-ctrls .chip-row{max-height:none;overflow:visible;}
+  .per-ctrls input[type=date]{padding:5px 8px;border:1px solid var(--borda);border-radius:8px;font-size:12px;}
+  .per-titulo{font-size:13px;color:var(--texto-suave);margin:0 0 10px;}
+  .per-sec{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--texto-suave);margin:6px 0 4px;}
+  .fluxo-kpis .fk.hom{border-left-color:#5BB3D9;} .fluxo-kpis .fk.bad{border-left-color:var(--vermelho);}
   .fluxo-kpis .fk.pos{border-left-color:var(--vermelho);} .fluxo-kpis .fk.neg{border-left-color:var(--verde);}
   .fluxo-card canvas{max-height:300px;}
   .fluxo-nota{margin-top:8px;font-style:italic;}
@@ -219,6 +225,7 @@
   <button class="tab-btn" data-tab="pessoas">Solicitantes</button>
   <button class="tab-btn" data-tab="pendencias">Pendências</button>
   <button class="tab-btn" data-tab="prazos">Prazos &amp; SLA</button>
+  <button class="tab-btn" data-tab="periodo">Período</button>
   <button class="tab-btn" data-tab="movimentos">Movimentações</button>
   <button class="tab-btn" data-tab="alteracoes">Alterações</button>
   <button class="tab-btn" data-tab="base">Base de Dados</button>
@@ -451,6 +458,37 @@
   </div>
 
   <!-- ===== BASE ===== -->
+  <!-- ===== PERÍODO ===== -->
+  <div class="tab-panel" id="tab-periodo">
+    <div class="card">
+      <div class="per-ctrls">
+        <div class="chip-row" id="perChips">
+          <span class="chip active" data-v="semana">Esta semana</span><span class="chip" data-v="semanaPassada">Semana passada</span>
+          <span class="chip" data-v="mes">Este mês</span><span class="chip" data-v="mesPassado">Mês passado</span>
+          <span class="chip" data-v="30">Últimos 30 dias</span><span class="chip" data-v="custom">Escolher datas</span>
+        </div>
+        <span id="perCustom" style="display:none">de <input type="date" id="perDe"> até <input type="date" id="perAte"></span>
+      </div>
+      <p class="per-titulo" id="perTitulo"></p>
+      <div class="per-sec">Fluxo no período</div>
+      <div class="fluxo-kpis" id="perFluxo"></div>
+      <div class="per-sec">SLA da Benner — prazo até entregar (ir para Homologando)</div>
+      <div class="fluxo-kpis" id="perBenner"></div>
+      <div class="per-sec">Nosso tempo — da entrega (Homologando) até liberarmos</div>
+      <div class="fluxo-kpis" id="perNosso"></div>
+      <canvas id="chPeriodo"></canvas>
+      <p class="hint fluxo-nota">Abertos = data de inclusão. Entregues pela Benner = dia em que o chamado foi para Homologando. Liberados por nós = dia em que passou para Liberado para cliente, Resolvido ou Faturado. Datas guardadas pelo .bat a cada atualização (dia da Última Alteração do SISCON nesse momento); chamados antigos sem esse registro usam a Última Alteração. Respeita os filtros ativos. Dias corridos.</p>
+    </div>
+    <div class="card" style="margin-top:16px">
+      <div class="search-row">
+        <h3 style="margin:0;flex:1">Chamados do período</h3>
+        <span class="count-tag" id="perCount"></span>
+        <button class="btn-refresh" id="btnImgPer">🖼️ Salvar como imagem</button>
+      </div>
+      <div class="table-wrap"><table id="tblPeriodo"><thead></thead><tbody></tbody></table></div>
+    </div>
+  </div>
+
   <div class="tab-panel" id="tab-movimentos">
     <div class="mov-bar">
       <button class="btn-refresh" id="movPrev" title="Dia anterior">◀</button>
@@ -581,7 +619,12 @@ const SLA_COLORS = {
   'Concluído no prazo':COLORS.verde,'Dentro do prazo':COLORS.azulClaro,
   'Concluído com atraso':COLORS.laranja,'Atrasado':COLORS.vermelho,'Sem prazo':COLORS.cinza
 };
-const SLA_ORDER = ['Dentro do prazo','Concluído no prazo','Atrasado','Concluído com atraso','Sem prazo'];
+// "Concluído" = liberado por nós. Em Homologando = concluído segundo a Benner, aguardando a nossa liberação
+const SLA_HOM_OK='Entregue no prazo (homologando)', SLA_HOM_ATR='Entregue com atraso (homologando)';
+SLA_COLORS[SLA_HOM_OK]='#A9D6E5'; SLA_COLORS[SLA_HOM_ATR]='#F2C38B';
+const SLA_ORDER = ['Dentro do prazo','Concluído no prazo',SLA_HOM_OK,'Atrasado','Concluído com atraso',SLA_HOM_ATR,'Sem prazo'];
+// no prazo para o % de prazo cumprido (visão do conjunto: liberadas + entregues pela Benner + em aberto)
+const SLA_OK=['Dentro do prazo','Concluído no prazo',SLA_HOM_OK];
 
 Chart.defaults.font.family = "'Segoe UI',Roboto,Arial,sans-serif";
 Chart.defaults.font.size = 12;
@@ -750,11 +793,17 @@ function interpretRows(matrix){
     const encerrado=(grupo==='Concluído'||grupo==='Cancelado');
     const entregue=SITUACOES_ENTREGUES_AO_CLIENTE.includes(labelKey(situacao));
     const encerradoPrazo=encerrado||entregue; // para cálculo de prazo
-    const dataFim=encerradoPrazo?soDia(ultimaAlt):null;
+    // data de entrega = dia em que o chamado entrou em Homologando (gravado pelo .bat no historico.json),
+    // mesmo que a liberação do nosso lado tenha sido depois. Se foi devolvido e voltou, vale a última entrada.
+    // Sem esse registro (chamado antigo, ou passou direto para resolvido), usa a Última Alteração, como antes.
+    const homs=(hist&&hist.homologacoes)||[];
+    const entrouHom=(homs.length&&grupo!=='Cancelado')?new Date(homs[homs.length-1].slice(0,10)+'T00:00:00'):null;
+    const dataFim=encerradoPrazo?(entrouHom||soDia(ultimaAlt)):null;
     const refFim=dataFim||HOJE;
 
     let sla;
     if(!prazo) sla='Sem prazo';
+    else if(grupo==='Homologando') sla=(refFim<=prazo)?SLA_HOM_OK:SLA_HOM_ATR; // Benner entregou, falta a nossa liberação
     else if(encerradoPrazo) sla=(refFim<=prazo)?'Concluído no prazo':'Concluído com atraso';
     else sla=(HOJE<=prazo)?'Dentro do prazo':'Atrasado';
 
@@ -783,7 +832,8 @@ function interpretRows(matrix){
       fila:filaRaw,
       prioridade:prioridadeLabel(r[COL.prioridade]),
       dataInclusao:ymd(dataInclusao), mesInclusao:ym(dataInclusao),
-      ultimaAlteracao:ymd(ultimaAlt), prazo:ymd(prazo), prazoSiscon:ymd(prazoSiscon),
+      ultimaAlteracao:ymd(ultimaAlt), dataEntrega:ymd(dataFim), homologacoes:homs,
+      liberadoEm: grupo==='Concluído' ? ((hist&&hist.liberadoEm)?hist.liberadoEm.slice(0,10):ymd(ultimaAlt)) : null, prazo:ymd(prazo), prazoSiscon:ymd(prazoSiscon),
       encerrado, sla,
       diasEmAberto: dataInclusao?diffDias(dataInclusao,refFim):null,
       diasAtraso:(prazo&&refFim>prazo)?diffDias(prazo,refFim):0,
@@ -1224,7 +1274,7 @@ function renderCharts(data){
   const pct=sistemas.map(s=>{
     const sub=data.filter(d=>d.sistema===s&&d.sla!=='Sem prazo');
     if(!sub.length) return 0;
-    const ok=sub.filter(d=>d.sla==='Dentro do prazo'||d.sla==='Concluído no prazo').length;
+    const ok=sub.filter(d=>SLA_OK.includes(d.sla)).length;
     return Math.round(ok/sub.length*100);
   });
   const ordem=sistemas.map((s,i)=>[s,pct[i]]).sort((a,b)=>b[1]-a[1]);
@@ -1330,8 +1380,13 @@ function renderKpis(data){
   const atrasados=data.filter(d=>d.alerta==='Vencida').length;
   const vencendo=data.filter(d=>d.vencimento==='Vencendo em breve').length;
   const comPrazo=data.filter(d=>d.sla!=='Sem prazo');
-  const noPrazo=comPrazo.filter(d=>d.sla==='Dentro do prazo'||d.sla==='Concluído no prazo').length;
+  const noPrazo=comPrazo.filter(d=>SLA_OK.includes(d.sla)).length;
   const pctSla=comPrazo.length?Math.round(noPrazo/comPrazo.length*100):0;
+  // % de prazo só entre as liberadas por nós e só entre as que a Benner entregou (homologando + liberadas)
+  const pctDe=arr=>{ const c=arr.filter(d=>d.sla!=='Sem prazo'); return c.length?Math.round(c.filter(d=>SLA_OK.includes(d.sla)).length/c.length*100)+'%':'—'; };
+  const pctLib=pctDe(data.filter(d=>d.grupo==='Concluído'));
+  const pctHom=pctDe(data.filter(d=>d.grupo==='Homologando'));
+  const pctEnt=pctDe(data.filter(d=>d.grupo==='Concluído'||d.grupo==='Homologando'));
   const resolvidos=data.filter(d=>d.diasResolucao!==null);
   const tmed=resolvidos.length?Math.round(resolvidos.reduce((a,b)=>a+b.diasResolucao,0)/resolvidos.length):0;
 
@@ -1342,16 +1397,20 @@ function renderKpis(data){
     {n:atrasados,l:'Vencidas (abertas)',c:'bad',f:['alerta','Vencida']},
     {n:vencendo,l:`Vencendo em Breve (${DIAS_VENCENDO_EM_BREVE}d)`,c:'warn',f:['alerta','Vencendo em breve']},
     {n:andamento,l:'Em Andamento',c:'warn',f:['grupo','Em andamento']},
-    {n:homologando,l:'Homologando',c:'info',f:['grupo','Homologando']},
-    {n:concluidas,l:'Concluídas',c:'ok',f:['grupo','Concluído']},
-    {n:pctSla+'%',l:'Prazo Cumprido',c:'info'},
+    {n:homologando,l:'Homologando',c:'info',f:['grupo','Homologando'],t:'Concluídas segundo a Benner, aguardando a nossa liberação'},
+    {n:concluidas,l:'Concluídas',c:'ok',f:['grupo','Concluído'],t:'Liberadas por nós (Resolvido, Liberado para cliente ou Faturado)'},
+    {n:homologando+concluidas,l:'Entregues pela Benner',c:'ok',t:'Homologando + Concluídas'},
+    {n:pctSla+'%',l:'Prazo Cumprido',c:'info',t:'Geral: em aberto + homologando + concluídas'},
+    {n:pctLib,l:'No prazo · liberadas por nós',c:'info',t:'Entre as concluídas (liberadas por nós), quantas a Benner entregou no prazo. Data de entrega = dia em que foi para Homologando'},
+    {n:pctHom,l:'No prazo · homologando',c:'info',t:'Entre as que estão em Homologando (concluídas segundo a Benner), quantas foram entregues no prazo'},
+    {n:pctEnt,l:'No prazo · entregues pela Benner',c:'info',t:'Homologando + concluídas juntas'},
     {n:tmed+'d',l:'Tempo Médio de Resolução',c:'info'},
     {n:canceladas,l:'Canceladas',c:'neutro',f:['grupo','Cancelado']}
   ];
   const kRow=document.getElementById('kpiRow');
   kRow.innerHTML=kpis.map((k,i)=>{
     const sel=k.f&&filters[k.f[0]].has(k.f[1]);
-    return `<div class="kpi ${k.c}${k.f?' clicavel':''}${sel?' selecionado':''}" data-i="${i}"${k.f?' title="Clique para filtrar"':''}><div class="num">${k.n}</div><div class="lbl">${k.l}</div></div>`;
+    return `<div class="kpi ${k.c}${k.f?' clicavel':''}${sel?' selecionado':''}" data-i="${i}" title="${esc((k.t?k.t+'. ':'')+(k.f?'Clique para filtrar':''))}"><div class="num">${k.n}</div><div class="lbl">${k.l}</div></div>`;
   }).join('');
   kRow.querySelectorAll('.kpi.clicavel').forEach(el=>{
     el.onclick=()=>{ const f=kpis[+el.dataset.i].f; toggleFilter(f[0],f[1]); };
@@ -1364,7 +1423,7 @@ function renderKpis(data){
 
 // ============ tabelas ============
 function slaBadge(s){
-  const cls={'Concluído no prazo':'b-verde','Dentro do prazo':'b-azul',
+  const cls={'Concluído no prazo':'b-verde','Dentro do prazo':'b-azul',[SLA_HOM_OK]:'b-azul',[SLA_HOM_ATR]:'b-amarelo',
     'Concluído com atraso':'b-amarelo','Atrasado':'b-vermelho','Sem prazo':'b-cinza'}[s]||'b-cinza';
   return `<span class="badge ${cls}">${s}</span>`;
 }
@@ -1444,7 +1503,7 @@ function renderTables(data){
     sistemas.map(s=>{
       const sub=data.filter(d=>d.sistema===s);
       const cp=sub.filter(d=>d.sla!=='Sem prazo');
-      const ok=cp.filter(d=>d.sla==='Dentro do prazo'||d.sla==='Concluído no prazo').length;
+      const ok=cp.filter(d=>SLA_OK.includes(d.sla)).length;
       const res=sub.filter(d=>d.diasResolucao!==null);
       const tm=res.length?Math.round(res.reduce((a,b)=>a+b.diasResolucao,0)/res.length):null;
       return `<tr><td><b>${esc(s)}</b></td><td>${sub.length}</td>
@@ -1490,12 +1549,12 @@ function renderTables(data){
       <td><b style="color:var(--vermelho)">${d.diasAtraso}</b></td></tr>`).join(''),8);
 
   // histórico: já concluídos, mas passaram do prazo na época — não estão mais em atraso
-  const concAtr=data.filter(d=>d.sla==='Concluído com atraso').sort((a,b)=>b.diasAtraso-a.diasAtraso);
+  const concAtr=data.filter(d=>d.sla==='Concluído com atraso'||d.sla===SLA_HOM_ATR).sort((a,b)=>b.diasAtraso-a.diasAtraso);
   fillTable('tblConcluidoAtraso',
     `<tr><th>Protocolo</th><th>Sistema</th><th>Módulo</th><th>Resumo</th><th>Solicitante</th><th>Situação</th><th>Prazo</th><th>Concluído em</th><th>Dias de atraso na conclusão</th></tr>`,
     concAtr.map(d=>`<tr><td>${esc(d.protocolo)}</td><td>${esc(d.sistema)}</td><td>${esc(d.modulo)}</td>
       <td style="max-width:280px">${esc(d.resumo)}</td><td>${esc(d.solicitante)}</td>
-      <td>${esc(d.situacao)}</td><td>${fmtDate(d.prazo)}</td><td>${fmtDate(d.ultimaAlteracao)}</td>
+      <td>${esc(d.situacao)}</td><td>${fmtDate(d.prazo)}</td><td>${fmtDate(d.dataEntrega||d.ultimaAlteracao)}</td>
       <td><b style="color:var(--amarelo)">${d.diasAtraso}</b></td></tr>`).join(''),9);
 
   renderTableBase(data);
@@ -1554,7 +1613,7 @@ function exportCsv(){
   if(!f.length){ alert('Nada para exportar com os filtros atuais.'); return; }
   const cols=['protocolo','sistema','modulo','resumo','classificacao','solicitante','incluidoPor',
     'prioridade','dataInclusao','prazo','ultimaAlteracao','situacao','grupo','fila','sla',
-    'diasEmAberto','diasAtraso','diasResolucao','prazoSiscon','prazoMudou','vencidaOrig','vencidaSiscon','mudancasTxt','sumiuSiscon'];
+    'diasEmAberto','diasAtraso','diasResolucao','prazoSiscon','prazoMudou','vencidaOrig','vencidaSiscon','mudancasTxt','sumiuSiscon','dataEntrega'];
   const linhas=[cols.join(';')].concat(f.map(d=>cols.map(c=>{
     const v=c==='mudancasTxt'?mudancasTxt(d):(d[c]??''); const s=(''+v).replace(/"/g,'""');
     return /[;"\n]/.test(s)?`"${s}"`:s;
@@ -1810,8 +1869,9 @@ function renderFluxo(data){
   let totAb=0, totRe=0;
   for(const d of data){
     if(d.dataInclusao){ abertosDia[d.dataInclusao]=(abertosDia[d.dataInclusao]||0)+1; if(dentro(isoDia(d.dataInclusao))) totAb++; }
-    if(d.grupo==='Concluído' && d.ultimaAlteracao){
-      resolvDia[d.ultimaAlteracao]=(resolvDia[d.ultimaAlteracao]||0)+1; if(dentro(isoDia(d.ultimaAlteracao))) totRe++;
+    const diaRes=d.dataEntrega||d.ultimaAlteracao; // resolvido no dia em que entrou em Homologando
+    if(d.grupo==='Concluído' && diaRes){
+      resolvDia[diaRes]=(resolvDia[diaRes]||0)+1; if(dentro(isoDia(diaRes))) totRe++;
     }
   }
   // dias do período
@@ -1870,6 +1930,108 @@ function bindFluxoChips(id,setter){
 }
 bindFluxoChips('fluxoGran',v=>{FLUXO_GRAN=v;});
 bindFluxoChips('fluxoPer',v=>{FLUXO_PER=+v;});
+
+// ============ aba Período: abertos x entregues x liberados, SLA da Benner x nosso tempo ============
+let PER_MODO='semana', PER_DE=null, PER_ATE=null, PER_DATA=[];
+function periodoAtual(){
+  const h=new Date(HOJE); h.setHours(0,0,0,0);
+  let ini, fim=new Date(h), rot;
+  if(PER_MODO==='semana'){ ini=inicioSemana(h); rot='Esta semana'; }
+  else if(PER_MODO==='semanaPassada'){ ini=inicioSemana(h); ini.setDate(ini.getDate()-7); fim=new Date(ini); fim.setDate(fim.getDate()+6); rot='Semana passada'; }
+  else if(PER_MODO==='mes'){ ini=new Date(h.getFullYear(),h.getMonth(),1); rot='Este mês'; }
+  else if(PER_MODO==='mesPassado'){ ini=new Date(h.getFullYear(),h.getMonth()-1,1); fim=new Date(h.getFullYear(),h.getMonth(),0); rot='Mês passado'; }
+  else if(PER_MODO==='30'){ ini=new Date(h); ini.setDate(ini.getDate()-29); rot='Últimos 30 dias'; }
+  else { ini=PER_DE?isoDia(PER_DE):new Date(h); fim=PER_ATE?isoDia(PER_ATE):new Date(h); if(fim<ini){ const t=ini; ini=fim; fim=t; } rot='Período escolhido'; }
+  return {ini,fim,rot};
+}
+function renderPeriodo(data){
+  PER_DATA=data;
+  const {ini,fim,rot}=periodoAtual();
+  const iS=ymd(ini), fS=ymd(fim), dentro=s=>s&&s>=iS&&s<=fS;
+  document.getElementById('perTitulo').textContent=`${rot}: ${fmtDate(iS)} a ${fmtDate(fS)}`;
+  const abertos=data.filter(d=>dentro(d.dataInclusao));
+  const entregues=data.filter(d=>(d.grupo==='Homologando'||d.grupo==='Concluído')&&dentro(d.dataEntrega));
+  const liberados=data.filter(d=>d.grupo==='Concluído'&&dentro(d.liberadoEm));
+  const f1=v=>v.toLocaleString('pt-BR',{minimumFractionDigits:1,maximumFractionDigits:1});
+  const media=a=>a.length?Math.round(a.reduce((x,y)=>x+y,0)/a.length):null;
+  const dias=(a,b)=>(a&&b)?Math.max(0,diffDias(isoDia(a),isoDia(b))):null;
+  const fk=(cls,n,l,t)=>`<div class="fk ${cls}"${t?` title="${esc(t)}"`:''}><div class="n">${n}</div><div class="l">${l}</div></div>`;
+  const saldo=abertos.length-entregues.length;
+  document.getElementById('perFluxo').innerHTML=
+    fk('ab',abertos.length,'Abertos')+
+    fk('hom',entregues.length,'Entregues pela Benner','Foram para Homologando no período')+
+    fk('re',liberados.length,'Liberados por nós','Passaram para Liberado para cliente, Resolvido ou Faturado no período')+
+    fk(saldo>0?'pos':'neg',(saldo>0?'+':'')+saldo,saldo>0?'Abriu mais do que a Benner entregou':(saldo<0?'A Benner entregou mais do que abriu':'Empate'));
+  // SLA da Benner: entregues no período com prazo
+  const ent=entregues.filter(d=>d.prazo), entOk=ent.filter(d=>d.dataEntrega<=d.prazo);
+  const tBen=media(entregues.map(d=>dias(d.dataInclusao,d.dataEntrega)).filter(x=>x!==null));
+  const atrBen=ent.filter(d=>d.dataEntrega>d.prazo).map(d=>dias(d.prazo,d.dataEntrega));
+  document.getElementById('perBenner').innerHTML=
+    fk('re',ent.length?Math.round(entOk.length/ent.length*100)+'%':'—','Entregues no prazo',`${entOk.length} de ${ent.length} com prazo`)+
+    fk('bad',ent.length-entOk.length,'Entregues com atraso')+
+    fk('ab',atrBen.length?media(atrBen)+'d':'—','Atraso médio (das atrasadas)')+
+    fk('ab',tBen!==null?tBen+'d':'—','Tempo médio da Benner','Da abertura até ir para Homologando');
+  // nosso tempo: liberados no período (entrega -> liberação) e o que está aguardando agora
+  const tNosso=liberados.map(d=>dias(d.dataEntrega,d.liberadoEm)).filter(x=>x!==null);
+  const aguard=data.filter(d=>d.grupo==='Homologando'&&d.dataEntrega).map(d=>({d,idade:dias(d.dataEntrega,ymd(HOJE))}));
+  const maisAntigo=aguard.sort((a,b)=>b.idade-a.idade)[0];
+  document.getElementById('perNosso').innerHTML=
+    fk('re',tNosso.length?media(tNosso)+'d':'—','Nosso tempo médio para liberar','Dos liberados no período: da ida para Homologando até a liberação')+
+    fk('re',tNosso.length?Math.max(...tNosso)+'d':'—','Maior tempo para liberar (no período)')+
+    fk('hom',aguard.length,'Aguardando nossa homologação hoje')+
+    fk(maisAntigo&&maisAntigo.idade>7?'bad':'hom',maisAntigo?maisAntigo.idade+'d':'—','Mais antigo aguardando',maisAntigo?'Protocolo '+maisAntigo.d.protocolo:'');
+  // gráfico: por dia (até 45 dias) ou por semana
+  const porSemana=diffDias(ini,fim)>45;
+  const buckets=new Map();
+  for(let x=new Date(ini); x<=fim; x.setDate(x.getDate()+1)){
+    const util=x.getDay()>0&&x.getDay()<6;
+    const key=porSemana?ymd(inicioSemana(x)):ymd(x);
+    if(!porSemana&&!util) continue;
+    if(!buckets.has(key)) buckets.set(key,{label:porSemana?'sem. '+inicioSemana(x).toLocaleDateString('pt-BR',{day:'2-digit',month:'2-digit'}):x.toLocaleDateString('pt-BR',{weekday:'short',day:'2-digit',month:'2-digit'}),ab:0,en:0,li:0});
+  }
+  const chave=s=>{ if(!s) return null; return porSemana?ymd(inicioSemana(isoDia(s))):s; };
+  const soma=(arr,campo,k)=>arr.forEach(d=>{ const b=buckets.get(chave(d[campo])); if(b) b[k]++; });
+  soma(abertos,'dataInclusao','ab'); soma(entregues,'dataEntrega','en'); soma(liberados,'liberadoEm','li');
+  const arr=[...buckets.values()];
+  drawChart('periodo','chPeriodo',{type:'bar',
+    data:{labels:arr.map(b=>b.label),datasets:[
+      {label:'Abertos',data:arr.map(b=>b.ab),backgroundColor:COLORS.azul,borderRadius:4,maxBarThickness:26},
+      {label:'Entregues pela Benner',data:arr.map(b=>b.en),backgroundColor:'#5BB3D9',borderRadius:4,maxBarThickness:26},
+      {label:'Liberados por nós',data:arr.map(b=>b.li),backgroundColor:COLORS.verde,borderRadius:4,maxBarThickness:26}]},
+    options:{interaction:{mode:'index',intersect:false},plugins:{legend:{position:'bottom',labels:{boxWidth:12,padding:10}}},
+      scales:{y:{beginAtZero:true,ticks:{precision:0}},x:{ticks:{maxRotation:0,autoSkip:true,maxTicksLimit:16}}}}});
+  // tabela: todo chamado que abriu, foi entregue ou foi liberado no período
+  const todos=[...new Set([...abertos,...entregues,...liberados])].sort((a,b)=>(''+a.protocolo).localeCompare(''+b.protocolo));
+  const evento=d=>[dentro(d.dataInclusao)?'aberto':null,entregues.includes(d)?'entregue':null,liberados.includes(d)?'liberado':null].filter(Boolean).join(' · ');
+  const benner=d=>{ if(!d.dataEntrega||!(d.grupo==='Homologando'||d.grupo==='Concluído')) return '—';
+    if(!d.prazo) return `${fmtDate(d.dataEntrega)}`;
+    const a=dias(d.prazo,d.dataEntrega), ok=d.dataEntrega<=d.prazo;
+    return `${fmtDate(d.dataEntrega)} <span class="badge ${ok?'b-verde':'b-amarelo'}">${ok?'no prazo':'+'+a+'d'}</span>`; };
+  const nosso=d=>{ if(d.grupo==='Concluído'&&d.liberadoEm) return `${fmtDate(d.liberadoEm)}${d.dataEntrega?` <span class="badge b-cinza">${dias(d.dataEntrega,d.liberadoEm)}d</span>`:''}`;
+    if(d.grupo==='Homologando'&&d.dataEntrega) return `<span class="badge b-azul">aguardando há ${dias(d.dataEntrega,ymd(HOJE))}d</span>`;
+    return '—'; };
+  document.getElementById('perCount').textContent=`${todos.length} chamados`;
+  fillTable('tblPeriodo',
+    `<tr><th>Protocolo</th><th>No período</th><th>Sistema</th><th>Resumo</th><th>Solicitante</th><th>Abertura</th><th>Prazo</th><th>Entregue pela Benner</th><th>Liberado por nós</th><th>Situação</th></tr>`,
+    todos.map(d=>`<tr><td>${esc(d.protocolo)}${sumiuBadge(d)}</td><td>${evento(d)}</td><td><b>${esc(d.sistema)}</b></td>
+      <td style="max-width:280px">${esc(d.resumo)}</td><td>${esc(d.solicitante)}</td><td>${fmtDate(d.dataInclusao)}</td><td>${fmtDate(d.prazo)}</td>
+      <td>${benner(d)}</td><td>${nosso(d)}</td><td>${esc(d.situacao)}</td></tr>`).join(''),10);
+}
+document.getElementById('perChips').addEventListener('click',e=>{
+  const c=e.target.closest('.chip'); if(!c) return;
+  document.querySelectorAll('#perChips .chip').forEach(x=>x.classList.toggle('active',x===c));
+  PER_MODO=c.dataset.v;
+  document.getElementById('perCustom').style.display=PER_MODO==='custom'?'':'none';
+  if(PER_MODO==='custom'&&!PER_DE){ // começa com esta semana preenchida
+    const h=new Date(HOJE); PER_DE=ymd(inicioSemana(h)); PER_ATE=ymd(h);
+    document.getElementById('perDe').value=PER_DE; document.getElementById('perAte').value=PER_ATE; }
+  renderPeriodo(PER_DATA);
+});
+['perDe','perAte'].forEach(id=>document.getElementById(id).addEventListener('change',()=>{
+  PER_DE=document.getElementById('perDe').value||null; PER_ATE=document.getElementById('perAte').value||null; renderPeriodo(PER_DATA);
+}));
+document.getElementById('btnImgPer').addEventListener('click',()=>{ const {ini,fim,rot}=periodoAtual();
+  exportTableImage('tblPeriodo','Dashboard SISCON — Chamados do período','periodo',`${rot}: ${fmtDate(ymd(ini))} a ${fmtDate(ymd(fim))}`); });
 
 // ============ movimentações do dia ============
 const MOV_TIPOS=[
@@ -2014,6 +2176,7 @@ function renderAll(){
   renderKpis(data);
   renderCharts(data);
   renderFluxo(data);
+  renderPeriodo(data);
   renderMovimentosFrom(data);
   renderTables(data);
   renderPendencias(data);

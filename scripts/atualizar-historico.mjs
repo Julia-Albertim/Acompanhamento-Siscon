@@ -111,6 +111,7 @@ export function lerPlanilha(buf) {
       situacao: txt(r[COL.situacao]),
       prazo: fmtData(r[COL.prazoSla]) || fmtData(r[COL.prazoEntrega]), // mesmo criterio do painel
       ult: fmtData(r[COL.ultimaAlteracao]),
+      fila: txt(r[COL.fila]),
     };
   }
   return out;
@@ -122,6 +123,8 @@ function iguais(campo, a, b) {
 }
 
 const ehHomologando = (s) => chave(s) === 'homologando';
+// liberado por nos: mesmo criterio do painel (situacao concluida, ou fila Resolvido)
+const ehLiberado = (l) => ['liberado para cliente', 'resolvido', 'faturado'].includes(chave(l.situacao)) || chave(l.fila) === 'resolvido';
 
 export function novoHistorico() {
   return { versao: 1, campos: CAMPOS, snapshots: [], chamados: {}, eventos: [] };
@@ -155,6 +158,7 @@ export function aplicarSnapshot(hist, linhas, em, rotulo = '') {
         atual: instantaneo(l),
       };
       if (ehHomologando(l.situacao)) hist.chamados[p].homologacoes = [l.ult || horaDeParede(em)];
+      hist.chamados[p].liberado = ehLiberado(l);
       resumo.chamadosNovos++;
       continue;
     }
@@ -186,6 +190,10 @@ export function aplicarSnapshot(hist, linhas, em, rotulo = '') {
     if (ehHomologando(l.situacao) && !ehHomologando(c.atual.situacao)) {
       (c.homologacoes = c.homologacoes || []).push(l.ult || horaDeParede(em));
     }
+    // liberado por nos: guarda o dia (Ultima Alteracao do SISCON nesse momento). Se reabrir e liberar de novo, vale a ultima.
+    const lib = ehLiberado(l);
+    if (lib && c.liberado === false) c.liberadoEm = l.ult || horaDeParede(em);
+    c.liberado = lib;
     c.resumo = l.resumo || c.resumo;
     c.sistema = l.sistema || c.sistema;
     c.atual = instantaneo(l);
