@@ -79,6 +79,16 @@ export function agoraLocalISO(d = new Date()) {
 }
 const horaDeParede = (iso) => iso.slice(0, 16).replace('T', ' ');
 
+// celula da planilha -> valor guardado no historico (datas como dd/mm/aaaa hh:mm, que o painel ja sabe ler)
+function celula(v) {
+  if (v == null || v === '') return null;
+  if (v instanceof Date) {
+    const s = fmtData(v);
+    return s ? `${s.slice(8, 10)}/${s.slice(5, 7)}/${s.slice(0, 4)} ${s.slice(11)}` : null;
+  }
+  return typeof v === 'string' ? v.trim() : v;
+}
+
 export function lerPlanilha(buf) {
   const wb = XLSX.read(buf, { type: 'buffer', cellDates: true });
   const ws = wb.Sheets[wb.SheetNames[0]];
@@ -93,12 +103,14 @@ export function lerPlanilha(buf) {
     if (!p) continue;
     out[p] = {
       resumo: txt(r[COL.resumo]) || '',
+      linha: Array.from({ length: 15 }, (_, i) => celula(r[i])), // linha completa, para o painel mostrar o chamado se ele sumir do SISCON
       sistema: txt(r[COL.sistema]),
       modulo: txt(r[COL.modulo]),
       classificacao: txt(r[COL.classificacao]),
       prioridade: txt(r[COL.prioridade]),
       situacao: txt(r[COL.situacao]),
       prazo: fmtData(r[COL.prazoSla]) || fmtData(r[COL.prazoEntrega]), // mesmo criterio do painel
+      ult: fmtData(r[COL.ultimaAlteracao]),
     };
   }
   return out;
@@ -108,6 +120,8 @@ function iguais(campo, a, b) {
   if (campo === 'prazo' || campo === 'prioridade') return (a ?? null) === (b ?? null);
   return chave(a) === chave(b); // classificacao/modulo/sistema: ignora so maiuscula/acento
 }
+
+const ehHomologando = (s) => chave(s) === 'homologando';
 
 export function novoHistorico() {
   return { versao: 1, campos: CAMPOS, snapshots: [], chamados: {}, eventos: [] };
@@ -140,6 +154,7 @@ export function aplicarSnapshot(hist, linhas, em, rotulo = '') {
         original: { ...instantaneo(l), vistoEm: em },
         atual: instantaneo(l),
       };
+      if (ehHomologando(l.situacao)) hist.chamados[p].homologacoes = [l.ult || horaDeParede(em)];
       resumo.chamadosNovos++;
       continue;
     }
@@ -165,16 +180,39 @@ export function aplicarSnapshot(hist, linhas, em, rotulo = '') {
       resumo.eventos++;
       resumo.porCampo[campo] = (resumo.porCampo[campo] || 0) + 1;
     }
+    // entrou em Homologando: guarda o dia (a "Ultima Alteracao" do SISCON nesse momento).
+    // E essa data que o painel usa como entrega, mesmo que a liberacao do nosso lado venha depois.
+    // Se for devolvido e voltar para Homologando, entra outra data na lista (o painel usa a ultima).
+    if (ehHomologando(l.situacao) && !ehHomologando(c.atual.situacao)) {
+      (c.homologacoes = c.homologacoes || []).push(l.ult || horaDeParede(em));
+    }
     c.resumo = l.resumo || c.resumo;
     c.sistema = l.sistema || c.sistema;
     c.atual = instantaneo(l);
-    delete c.ausenteDesde;
+    if (c.ausenteDesde) {
+      // tinha sumido do SISCON e voltou: guarda o periodo em que ficou fora
+      (c.ausencias = c.ausencias || []).push({ saiu: c.ausenteDesde, voltou: em });
+      delete c.ausenteDesde;
+    }
   }
   for (const p of Object.keys(hist.chamados)) {
     if (!linhas[p] && !hist.chamados[p].ausenteDesde) hist.chamados[p].ausenteDesde = em;
   }
   hist.snapshots.push({ em, rotulo, total: protos.length, hash });
   return resumo;
+}
+
+// Guarda a ultima linha completa de cada chamado presente na planilha.
+// Se um chamado sumir do SISCON, o painel usa essa linha para continuar mostrando ele.
+// Devolve true se alguma linha mudou.
+export function guardarLinhas(hist, linhas) {
+  let mudou = false;
+  for (const [p, l] of Object.entries(linhas)) {
+    const c = hist.chamados[p];
+    if (!c || !l.linha) continue;
+    if (JSON.stringify(c.linha) !== JSON.stringify(l.linha)) { c.linha = l.linha; mudou = true; }
+  }
+  return mudou;
 }
 
 // uma linha por chamado e por evento, para o Git mostrar diferencas pequenas
@@ -216,12 +254,28 @@ function main() {
     console.warn(`[aviso] a planilha tem ${total} chamados e o historico ja conhece ${anterior}. Confira se e o arquivo certo.`);
   }
 
+  // planilha muito menor que a anterior (export filtrado ou incompleto): nao grava,
+  // senao dezenas de chamados seriam marcados como "sumiram do SISCON"
+  const presentes = Object.values(hist.chamados).filter((c) => !c.ausenteDesde).length;
+  if (presentes && total < presentes * 0.8 && !process.argv.includes('--forcar')) {
+    console.error(`[erro] a planilha tem ${total} chamados, mas ${presentes} estavam no SISCON da ultima vez. Parece um export incompleto ou filtrado. Nada foi gravado.`);
+    console.error('       Se estiver certo mesmo, rode: node scripts/atualizar-historico.mjs --forcar');
+    process.exit(1);
+  }
+
   const r = aplicarSnapshot(hist, linhas, agoraLocalISO(), path.basename(xlsx));
-  if (!r.novo) {
+  const linhasMudaram = guardarLinhas(hist, linhas);
+  if (!r.novo && !linhasMudaram) {
     console.log(`[historico] sem mudancas desde o ultimo registro (${total} chamados). Nada a gravar.`);
     return;
   }
   fs.writeFileSync(arqHist, serializar(hist), 'utf8');
+  if (!r.novo) {
+    console.log(`[historico] dados dos chamados atualizados (${total} chamados), sem alteracoes de prazo/classificacao.`);
+    return;
+  }
+  const fora = Object.values(hist.chamados).filter((c) => c.ausenteDesde).length;
+  if (fora) console.log(`[historico] ${fora} chamado(s) que nao aparecem mais no SISCON continuam no painel, sinalizados.`);
   const detalhe = Object.entries(r.porCampo).map(([c, n]) => `${c}: ${n}`).join(', ');
   console.log(`[historico] gravado. ${total} chamados, ${r.chamadosNovos} novos, ${r.eventos} alteracoes registradas${detalhe ? ' (' + detalhe + ')' : ''}.`);
 }
